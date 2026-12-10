@@ -217,9 +217,14 @@ choose_viewpoint_group <- function(data, formula, viewpoint_group) {
   )
 }
 
-calculate_gap <- function(y_a, y_b) {
-  EY_a <- mean(y_a, na.rm = TRUE)
-  EY_b <- mean(y_b, na.rm = TRUE)
+calculate_gap <- function(y_a, y_b, weighted = FALSE, w_a = NULL, w_b = NULL) {
+  if (!weighted) {
+    EY_a <- mean(y_a, na.rm = TRUE)
+    EY_b <- mean(y_b, na.rm = TRUE)
+  } else {
+    EY_a <- weighted.mean(y_a, w_a, na.rm = TRUE)
+    EY_b <- weighted.mean(y_b, w_b, na.rm = TRUE)
+  }
 
   gap <- EY_a - EY_b
   pct_gap <- gap / EY_a
@@ -316,8 +321,14 @@ join_estimands_to_vector <- function(estimands, vector, colname) {
   )
 }
 
-fit_models <- function(formula, data, group_b_val) {
+fit_models <- function(formula, data, group_b_val, weights = NULL) {
   fmls <- build_model_formulas(formula)
+
+  # weights: name of a column in data, or NULL for equal weights.
+  # Stored in a column so lm() can find it by name in each subset
+  # (lm() evaluates `weights` lazily, so a bare vector in this
+  # function's scope would not be found).
+  data$.w <- if (is.null(weights)) 1 else data[[weights]]
 
   # filter datasets for group a/b
   fml_comp <- parse_formula(formula)
@@ -325,15 +336,14 @@ fit_models <- function(formula, data, group_b_val) {
   data_b <- data[idx, ]
   data_a <- data[!idx, ]
 
-  model_args <- list(
-    group_a = list(fmls$fml_reg, data_a),
-    group_b = list(fmls$fml_reg, data_b),
-    pooled_neumark1988 = list(fmls$fml_reg_pooled_neumark1988, data),
-    pooled_jann2008 = list(fmls$fml_reg_pooled_jann2008, data)
+  list(
+    group_a = lm(fmls$fml_reg, data = data_a, weights = .w),
+    group_b = lm(fmls$fml_reg, data = data_b, weights = .w),
+    pooled_neumark1988 =
+      lm(fmls$fml_reg_pooled_neumark1988, data = data, weights = .w),
+    pooled_jann2008 =
+      lm(fmls$fml_reg_pooled_jann2008, data = data, weights = .w)
   )
-  models <-
-    lapply(model_args, function(x) lm(x[[1]], x[[2]]))
-  models
 }
 
 normalize_betas_guy <- function(betas, decomp_estimands) {
@@ -411,8 +421,12 @@ calc_EX <- function(fit, betas) {
   fit_estimands <- tidy_estimands(fit$terms, fit$model)
   modmat <- add_reflevels_to_modmat(modmat, fit_estimands)
 
-  # Assign zeros to EX levels that are missing but have betas
-  fit_EX <- apply(modmat, mean, MARGIN = 2)
+  # Weighted column means of the model matrix (weights are those used in
+  # the fit; all 1s if unweighted). Assign zeros to EX levels that are
+  # missing but have betas (below).
+  w <- fit$weights
+  if (is.null(w)) w <- rep(1, nrow(modmat))
+  fit_EX <- colSums(modmat * w) / sum(w)
   all_betas_EX <- merge(
     data.frame(beta = betas),
     data.frame(EX = fit_EX),
@@ -500,7 +514,7 @@ calculate_coefs <-
       terms$coefficients <- terms$EX_b * (terms$B_a - terms$B_b)
       terms$interaction <-
         (terms$EX_a - terms$EX_b) *
-          (terms$B_a - terms$B_b)
+        (terms$B_a - terms$B_b)
 
 
       OVERALL_ENDOW <- sum(terms$endowments)
@@ -626,7 +640,8 @@ get_bootstraps <- function(formula,
                            baseline_invariant,
                            group_b_val,
                            decomp_estimands,
-                           conf_probs = conf_probs) {
+                           conf_probs = conf_probs,
+                           weights = NULL) {
   # Run the bootstraps
   runs_all <- replicate(
     n_bootstraps,
@@ -645,7 +660,8 @@ get_bootstraps <- function(formula,
         pooled,
         baseline_invariant,
         group_b_val,
-        decomp_estimands
+        decomp_estimands,
+        weights
       )
       decomp$results
     }
@@ -659,7 +675,7 @@ get_bootstraps <- function(formula,
         isTRUE(all.equal(
           sum(
             x$varlevel[!(names(x$varlevel)
-            %in% c("unexplained_a", "unexplained_b", "EX_a", "EX_b", "EX_gap"))],
+                         %in% c("unexplained_a", "unexplained_b", "EX_a", "EX_b", "EX_gap"))],
             na.rm = FALSE
           ),
           x$gaps$gap
@@ -738,7 +754,7 @@ get_bootstraps <- function(formula,
         rownames(bs_summaries[[x]]) <- bs_summaries[[x]]$coef_type
         bs_summaries[[x]] <-
           bs_summaries[[x]][!(names(bs_summaries[[x]])
-          %in% c("coef_type", "term"))]
+                              %in% c("coef_type", "term"))]
       }
       bs_summaries[[x]]
     }
@@ -758,15 +774,21 @@ calc_decomp <- function(formula,
                         pooled,
                         baseline_invariant,
                         group_b_val,
-                        decomp_estimands) {
-  fitted_models <- fit_models(formula, data, group_b_val)
+                        decomp_estimands,
+                        weights = NULL) {
+  fitted_models <- fit_models(formula, data, group_b_val, weights)
   results <-
     calculate_coefs(
       fitted_models, type, pooled, baseline_invariant, decomp_estimands
     )
+  # lm() stores the weights it used (all 1s if unweighted), aligned with
+  # the model frame rows, so weighted = TRUE is safe in both cases
   results$gaps <- calculate_gap(
     model.response(fitted_models$group_a$model),
-    model.response(fitted_models$group_b$model)
+    model.response(fitted_models$group_b$model),
+    weighted = TRUE,
+    w_a = fitted_models$group_a$weights,
+    w_b = fitted_models$group_b$weights
   )
   list(
     fitted_models = fitted_models,
@@ -775,7 +797,7 @@ calc_decomp <- function(formula,
 }
 
 #' Run a Blinder-Oaxaca decomposition
-#'
+#' @importFrom stats model.response terms weighted.mean
 #' @param formula A formula specifying the model as: \code{dependent_var ~
 #'   x_var1 + x_var1 + ... + x_varK | group_var}.
 #' @param data A data frame.
@@ -791,6 +813,12 @@ calc_decomp <- function(formula,
 #' @param n_bootstraps Bootstrap repetitions to use when calculating standard
 #'   errors.
 #' @param conf_probs CI boundaries for bootstrapped standard errors.
+#' @param weights \code{NULL} (the default) for an unweighted decomposition, or
+#'   a string naming a numeric column of \code{data} containing (e.g. survey)
+#'   weights. Weights are used in the group and pooled regressions, in the
+#'   group means of the covariates, and in the outcome gap. Bootstrap
+#'   resampling (if requested) resamples rows and carries their weights along;
+#'   it does not account for complex survey designs.
 #'
 #' @return A list with elements \code{overall}, \code{varlevel}, \code{gaps},
 #'   \code{meta}, and \code{bootstraps}, which can be queried with
@@ -825,9 +853,23 @@ OaxacaBlinderDecomp <-
            baseline_invariant = FALSE,
            viewpoint_group = NULL,
            n_bootstraps = NULL,
-           conf_probs = c(.025, .975)) {
+           conf_probs = c(.025, .975),
+           weights = NULL) {
     dataset_name <- deparse(substitute(data))
     input_data <- data
+
+    if (!is.null(weights)) {
+      stopifnot(
+        "`weights` should be the name of a single column in `data`" =
+          is.character(weights) && length(weights) == 1 &&
+          weights %in% names(data),
+        "Weights should be numeric" = is.numeric(data[[weights]]),
+        "Weights should be non-missing and non-negative" =
+          !anyNA(data[[weights]]) && all(data[[weights]] >= 0)
+      )
+    }
+
+
     group_vals <- choose_viewpoint_group(input_data, formula, viewpoint_group)
     pooled_formula <- build_model_formulas(formula)$fml_reg
     decomp_estimands <- tidy_estimands(pooled_formula, data)
@@ -839,7 +881,8 @@ OaxacaBlinderDecomp <-
       pooled,
       baseline_invariant,
       group_b_val = group_vals$group_b_val,
-      decomp_estimands
+      decomp_estimands,
+      weights = weights
     )
 
     decomp$results$meta <- list(
@@ -848,6 +891,7 @@ OaxacaBlinderDecomp <-
       formula = deparse(formula),
       formula_components = parse_formula(formula),
       dataset_name = dataset_name,
+      weights = weights,
       data = input_data
     )
 
@@ -860,7 +904,7 @@ OaxacaBlinderDecomp <-
           sum(
             decomp$results$varlevel[
               !(names(decomp$results$varlevel)
-              %in% c("unexplained_a", "unexplained_b", "EX_a", "EX_b", "EX_gap"))
+                %in% c("unexplained_a", "unexplained_b", "EX_a", "EX_b", "EX_gap"))
             ],
             na.rm = TRUE
           ),
@@ -878,7 +922,8 @@ OaxacaBlinderDecomp <-
         baseline_invariant = baseline_invariant,
         group_b_val = group_vals$group_b_val,
         decomp_estimands = decomp_estimands,
-        conf_probs = conf_probs
+        conf_probs = conf_probs,
+        weights = weights
       )
       decomp$results$bootstraps <- bootstrap_results
     }
@@ -886,3 +931,4 @@ OaxacaBlinderDecomp <-
     class(decomp$results) <- "OaxacaBlinderDecomp"
     decomp$results
   }
+

@@ -12,7 +12,8 @@ OaxacaBlinderDecomp(
   baseline_invariant = FALSE,
   viewpoint_group = NULL,
   n_bootstraps = NULL,
-  conf_probs = c(0.025, 0.975)
+  conf_probs = c(0.025, 0.975),
+  weights = NULL
 )
 }
 \arguments{
@@ -38,6 +39,13 @@ value or second factor level.}
 errors.}
 
 \item{conf_probs}{CI boundaries for bootstrapped standard errors.}
+
+\item{weights}{\code{NULL} (the default) for an unweighted decomposition, or
+a string naming a numeric column of \code{data} containing (e.g. survey)
+weights. Weights are used in the group and pooled regressions, in the
+group means of the covariates, and in the outcome gap. Bootstrap
+resampling (if requested) resamples rows and carries their weights along;
+it does not account for complex survey designs.}
 }
 \value{
 A list with elements \code{overall}, \code{varlevel}, \code{gaps},
