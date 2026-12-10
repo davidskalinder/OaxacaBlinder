@@ -5,6 +5,9 @@ print.OaxacaBlinderDecomp <- function(x) {
   cat("\nType:", x$meta$type)
   cat("\nFormula:", x$meta$formula)
   cat("\nData:", x$meta$dataset_name)
+  if (!is.null(x$meta$weights)) {
+    cat("\nWeights:", x$meta$weights)
+  }
   invisible(x)
 }
 #' @export
@@ -15,15 +18,27 @@ summary.OaxacaBlinderDecomp <- function(x) {
   group_var <- fml_comp$group_var
   group1 <- x$meta$group_levels[1]
   group2 <- x$meta$group_levels[2]
+  wt_var <- x$meta$weights
 
   cat("\n\nDescriptives\n")
   n_tbl <- table(x$meta$data[[group_var]])
   pct_tbl <- sprintf("%.1f%%", 100 * n_tbl / sum(n_tbl))
-  npct_df <- setNames(data.frame(n_tbl, pct_tbl), c("group", "n", "%n"))
+  npct_df <- data.frame(n_tbl, pct_tbl)
+  npct_names <- c("group", "n", "%n")
+  if (!is.null(wt_var)) {
+    # n stays an unweighted count; add the weighted share of each group
+    wt_tbl <- tapply(x$meta$data[[wt_var]], x$meta$data[[group_var]], sum)
+    wt_tbl[is.na(wt_tbl)] <- 0
+    npct_df$pct_wtd <-
+      sprintf("%.1f%%", 100 * wt_tbl[names(n_tbl)] / sum(wt_tbl))
+    npct_names <- c(npct_names, "%wtd")
+  }
+  npct_df <- setNames(npct_df, npct_names)
   rownames(npct_df) <- as.character(npct_df$group)
   npct_df$group <- NULL
   npct_df <- npct_df[as.character(c(group1, group2)), ]
-  npct_df[[paste("mean(", dep_var, ")", sep = "")]] <- c(
+  mean_label <- if (is.null(wt_var)) "mean(" else "wtd mean("
+  npct_df[[paste(mean_label, dep_var, ")", sep = "")]] <- c(
     round(x$gaps$EY_a, digits = 2),
     round(x$gaps$EY_b, digits = 2)
   )
